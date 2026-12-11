@@ -1018,6 +1018,57 @@
     background: radial-gradient(circle at 36% 26%, rgba(201,162,39,.34), rgba(201,162,39,.08) 62%, rgba(201,162,39,0) 76%);
     box-shadow: inset 0 0 0 1px rgba(160,120,30,.55), 0 16px 30px -22px #000;
   }
+
+  /* ── خريطة اليوم: الحركة عند الضغط لا تلقائياً ── */
+  .day .tl-node{
+    background:none; border:0; padding:0; margin:0;
+    font:inherit; color:inherit; text-align:center;
+    cursor:default;
+    -webkit-tap-highlight-color:transparent;
+  }
+  .day .tl-node.big{ cursor:pointer; }
+  .day .tl-node.big:focus-visible{ outline:2px solid var(--primary); outline-offset:8px; border-radius:12px; }
+
+  /* الخافت قبل الوصول */
+  .tl-node .tm, .tl-node .lbl, .tl-node .dur{ opacity:.36; transform:none; }
+  .tl-node .ring{ opacity:.42; transform:none; }
+
+  .tl-node.big:hover .ring{ opacity:.68; }
+
+  /* المضاء */
+  .tl-node.on .tm, .tl-node.on .lbl, .tl-node.on .dur{ opacity:1; }
+  .tl-node.on .ring{
+    opacity:1;
+    box-shadow:
+      inset 0 0 0 1.4px rgba(232,208,161,.82),
+      0 0 34px rgba(201,164,106,.34),
+      0 14px 34px -22px #000;
+  }
+
+  .tl-nav{
+    display:flex; align-items:center; justify-content:center;
+    gap:16px;
+    margin-top:clamp(24px, 4vh, 44px);
+  }
+  .tl-btn{
+    display:grid; place-items:center;
+    width:44px; height:44px;
+    border:1px solid var(--border);
+    border-radius:50%;
+    background:transparent;
+    color:var(--primary-foreground);
+    cursor:pointer;
+    transition:border-color .3s var(--ease), background .3s var(--ease);
+  }
+  .tl-btn:hover{ border-color:rgba(225,195,109,.42); background:var(--gold-soft); }
+  .tl-btn:focus-visible{ outline:2px solid var(--primary); outline-offset:3px; }
+  .tl-hint{ color:var(--muted-foreground); font-size:13px; font-weight:300; }
+
+  @media (max-width:760px){
+    .day .tl-node.big{ min-height:44px; }
+    .tl-btn{ width:42px; height:42px; }
+    .tl-hint{ font-size:12px; }
+  }
   </style>
 </head>
 <body>
@@ -1362,13 +1413,16 @@
   function dayHTML(d) {
     var stations = (d['المحطات'] || []).map(function (n, i) {
       var big = n['النوع'] === 'كبير';
-      var arrive = (i === 0) ? 0.05 : ((i - 1) * 0.42 + 0.52);
-      return '<div class="tl-node' + (big ? ' big' : '') + '" role="listitem" style="--d:' + arrive.toFixed(2) + 's">' +
+      var inner =
         '<span class="tm">' + esc(n['الوقت']) + '</span>' +
         '<span class="ring">' + (big ? '<b>' + esc(n['الرقم']) + '</b>' : dayIcon(n['الأيقونة'])) + '</span>' +
         '<span class="lbl">' + esc(n['العنوان']) + '</span>' +
-        (n['المدة'] ? '<span class="dur">' + esc(n['المدة']) + '</span>' : '') +
-      '</div>';
+        (n['المدة'] ? '<span class="dur">' + esc(n['المدة']) + '</span>' : '');
+      if (big) {
+        return '<button class="tl-node big" type="button" data-stop="' + n['الرقم'] + '" aria-pressed="false" ' +
+               'aria-label="المحطة ' + n['الرقم'] + ': ' + esc(n['العنوان']) + '">' + inner + '</button>';
+      }
+      return '<div class="tl-node" aria-hidden="true">' + inner + '</div>';
     }).join('');
 
     return '<section class="day day-block" id="khareta">' +
@@ -1377,9 +1431,16 @@
         '<h2>' + esc(d['العنوان']) + '</h2>' +
         '<p class="sub">' + esc(d['السطر']) + '</p>' +
       '</div>' +
-      '<div class="tl" role="list" aria-label="' + esc(d['العنوان']) + '">' +
+      '<div class="tl" role="group" aria-label="' + esc(d['العنوان']) + '">' +
         '<svg class="tl-line" aria-hidden="true" focusable="false"></svg>' +
         stations +
+      '</div>' +
+      '<div class="tl-nav">' +
+        '<button class="tl-btn" type="button" data-dir="prev" aria-label="المحطة السابقة">' +
+          lucide('<path d="m9 18 6-6-6-6"/>', 18) + '</button>' +
+        '<span class="tl-hint">اضغط على محطة</span>' +
+        '<button class="tl-btn" type="button" data-dir="next" aria-label="المحطة التالية">' +
+          lucide('<path d="m15 18-6-6 6-6"/>', 18) + '</button>' +
       '</div>' +
     '</section>';
   }
@@ -1472,18 +1533,30 @@
     });
   })();
 
-  /* ٤) خريطة اليوم: الخط يُرسم محطة بعد محطة */
+  /* ٤) خريطة اليوم: الخط يُرسم عند الضغط على محطة */
   (function () {
     var sec = document.querySelector('.day-block');
     if (!sec) return;
     var tl = sec.querySelector('.tl');
     var svg = sec.querySelector('.tl-line');
     var nodes = [].slice.call(sec.querySelectorAll('.tl-node'));
-    if (!tl || !svg || nodes.length < 2) return;
+    var stops = [].slice.call(sec.querySelectorAll('.tl-node.big'));
+    var navBtns = [].slice.call(sec.querySelectorAll('.tl-btn'));
+    if (!tl || !svg || nodes.length < 2 || !stops.length) return;
 
-    var STEP = 0.42, built = false;
+    var STEP = 0.26, paths = [], level = 0, prevTarget = -1;
 
-    function draw(preserve) {
+    /* المحطة الأخيرة تسحب الخط حتى محطة الختام */
+    var TARGET = stops.map(function (s, i) {
+      var idx = nodes.indexOf(s);
+      return (i === stops.length - 1) ? Math.min(idx + 1, nodes.length - 1) : idx;
+    });
+
+    function parts(n) {
+      return [n.querySelector('.tm'), n.querySelector('.ring'), n.querySelector('.lbl'), n.querySelector('.dur')];
+    }
+
+    function draw() {
       var box = tl.getBoundingClientRect();
       if (!box.width || !box.height) return;
       var w = Math.round(box.width), h = Math.round(box.height);
@@ -1500,6 +1573,7 @@
       var amp = w < 560 ? 3 : 5;
       var made = [];
       while (svg.firstChild) svg.removeChild(svg.firstChild);
+      paths = [];
 
       for (var i = 0; i < pts.length - 1; i++) {
         var a = pts[i], b = pts[i + 1];
@@ -1511,33 +1585,72 @@
                         b.x.toFixed(1) + ' ' + b.y.toFixed(1);
         var p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
         p.setAttribute('d', d);
-        p.style.setProperty('--sd', (i * STEP).toFixed(2) + 's');
         p.style.transition = 'none';
         svg.appendChild(p);
         var len = 0;
         try { len = p.getTotalLength(); } catch (e) { len = 0; }
         if (!len) len = Math.abs(b.x - a.x) + Math.abs(b.y - a.y);
-        p.style.setProperty('--len', len.toFixed(1));
-        if (preserve) p.style.strokeDashoffset = '0';
+        p.dataset.len = String(len.toFixed(1));
+        p.style.strokeDasharray = len.toFixed(1);
+        p.style.strokeDashoffset = len.toFixed(1);
         made.push(p);
+        paths.push(p);
       }
 
       void svg.getBoundingClientRect();
       requestAnimationFrame(function () {
         made.forEach(function (p) { p.style.transition = ''; });
+        apply(level, true);
       });
-      built = true;
     }
 
-    function arm() {
-      if (reduced.matches || !('IntersectionObserver' in window)) { sec.classList.add('in'); return; }
-      var io = new IntersectionObserver(function (entries) {
-        entries.forEach(function (e) { if (e.isIntersecting) { sec.classList.add('in'); io.disconnect(); } });
-      }, { threshold: 0.3 });
-      io.observe(sec);
+    function apply(k, instant) {
+      k = Math.max(0, Math.min(stops.length, k));
+      var target = (k === 0) ? -1 : TARGET[k - 1];
+      var back = (target < prevTarget) || instant;
+      level = k;
+
+      nodes.forEach(function (n, i) {
+        var on = i <= target;
+        n.classList.toggle('on', on);
+        var delay = 0;
+        if (on && !back) delay = Math.max(0, (i - prevTarget - 1) * STEP + 0.2);
+        parts(n).forEach(function (el) { if (el) el.style.transitionDelay = delay.toFixed(2) + 's'; });
+      });
+
+      paths.forEach(function (p, i) {
+        var on = i < target;
+        var delay = 0;
+        if (on && !back) delay = Math.max(0, (i - prevTarget) * STEP);
+        p.style.transitionDelay = delay.toFixed(2) + 's';
+        p.style.strokeDashoffset = on ? '0' : p.dataset.len;
+      });
+
+      stops.forEach(function (s, i) {
+        s.setAttribute('aria-pressed', i < k ? 'true' : 'false');
+      });
+
+      prevTarget = target;
     }
 
-    function init() { if (built) return; draw(false); arm(); }
+    stops.forEach(function (s) {
+      s.addEventListener('click', function () {
+        var k = parseInt(s.getAttribute('data-stop'), 10) || 1;
+        apply(k === level ? 0 : k);
+      });
+    });
+
+    navBtns.forEach(function (b) {
+      b.addEventListener('click', function () {
+        apply(level + (b.getAttribute('data-dir') === 'next' ? 1 : -1));
+      });
+    });
+
+    function init() {
+      if (paths.length) { apply(level, true); return; }
+      draw();
+      if (reduced.matches) apply(stops.length, true);
+    }
 
     if (document.fonts && document.fonts.ready && document.fonts.ready.then) {
       document.fonts.ready.then(init);
@@ -1547,12 +1660,10 @@
     var rt = 0;
     window.addEventListener('resize', function () {
       clearTimeout(rt);
-      rt = setTimeout(function () {
-        var wasIn = sec.classList.contains('in');
-        draw(wasIn);
-        if (!wasIn) arm();
-      }, 160);
+      rt = setTimeout(function () { draw(); }, 160);
     }, { passive: true });
+
+    window.__setDayLevel = apply;
   })();
 
 })();
